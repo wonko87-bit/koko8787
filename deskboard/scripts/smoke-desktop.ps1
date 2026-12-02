@@ -10,6 +10,7 @@
 #  11) 불러온 뒤 바로 타자를 치면 바로가기를 찾고, Enter 로 연다
 #  12) 그날 처음 바꿀 때 보드의 백업이 남는다
 #  10) 불러온 위젯은 겹쳐 있는 탐색기 창에서 파일을 집어 오는 동안 위에 남아 있고, 놓으면 바로가기가 된다
+#  14) 타일을 Ctrl+클릭하면 열지 않고, 그것이 들어 있는 폴더 경로를 클립보드에 넣는다
 #  13) 화면 밖으로 밀려난 위젯을 트레이 메뉴의 "위치·크기 초기화"로 화면 안에 되찾는다
 #   6) 바탕화면 보기 중에 탐색기가 죽었다 살아나도 위젯은 남아 있고, 새 바탕화면에서도 똑같이 동작한다
 # 사용: pwsh scripts/smoke-desktop.ps1 -Exe <deskboard.exe 경로> [-Screenshot <png 경로>]
@@ -64,6 +65,14 @@ public static class Win {
         SetCursorPos(x, y); Thread.Sleep(150);
         mouse_event(2, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(60);
         mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+    }
+    // Ctrl 을 누른 채 클릭한다.
+    public static void CtrlClick(int x, int y) {
+        SetCursorPos(x, y); Thread.Sleep(150);
+        keybd_event(0x11, 0, 0, UIntPtr.Zero); Thread.Sleep(60);
+        mouse_event(2, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(60);
+        mouse_event(4, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(60);
+        keybd_event(0x11, 0, 2, UIntPtr.Zero);
     }
     // Ctrl+Alt+D (위젯 불러오기 기본 단축키)
     public static void SummonHotkey() {
@@ -388,6 +397,17 @@ try {
     [Win]::Drag($r.L + 48, $r.T + 100, 114, 0)
     Check "and dragging again puts them back" (WaitFor { (& $tileNames) -eq "cmd,explorer" } 5) (& $tileNames)
     Check "dragging a tile does not open it" (@(ConsoleWindows).Count -eq $consolesBeforeReorder -and $null -eq (ExplorerWindow ""))
+
+    # 14) Ctrl+클릭: 첫 타일(cmd.exe)을 열지 않고, 그것이 들어 있는 폴더 경로를 클립보드에 넣는다.
+    #     위젯이 앞 창이 아니어도 되어야 한다.
+    $clipboard = { try { [string](Get-Clipboard -Raw) } catch { "(clipboard busy)" } }
+    Set-Clipboard -Value "deskboard-smoke-test"
+    Start-Sleep -Milliseconds 800
+    $system32 = Join-Path $env:SystemRoot "System32"
+    [Win]::CtrlClick($r.L + 48, $r.T + 100)
+    Check "Ctrl+click on a tile copies the path of the folder it is in" (WaitFor { (& $clipboard) -eq $system32 } 6) "clipboard: $(& $clipboard)"
+    Start-Sleep -Seconds 1
+    Check "and does not open the tile" (@(ConsoleWindows).Count -eq $consolesBeforeReorder)
 
     # 10) 실제 탐색기 창에서 파일을 끌어오기. 탐색기 창은 위젯의 왼쪽 아래와 겹치게 두고,
     #     파일 목록은 위젯 아래쪽 빈 화면에 오게 한다.

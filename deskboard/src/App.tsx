@@ -236,6 +236,12 @@ export default function App() {
 
   // ---- 바로가기 ----
   const launch = (tile: Tile, elevated = false) => api.launch(tile.target, elevated).catch(showError);
+  /** 타일을 열지 않고, 그 폴더 경로(주소 타일은 주소)를 클립보드에 넣는다. */
+  const copyPath = (tile: Tile) =>
+    api.copyFolderPath(tile.target).then(
+      (copied) => setToast({ text: `${tile.kind === "link" ? "주소" : "폴더 경로"}를 복사했습니다: ${copied}`, kind: "info" }),
+      showError,
+    );
 
   const openTileDialog = (categoryId?: string) => {
     if (categoryId ?? categories[0]) {
@@ -255,6 +261,7 @@ export default function App() {
         { label: "열기", onSelect: () => launch(tile) },
         // 관리자 권한 실행은 프로그램에만 뜻이 있다. Windows 가 실행 전에 확인 창을 띄운다.
         ...(tile.kind === "program" ? [{ label: "관리자 권한으로 열기", onSelect: () => launch(tile, true) }] : []),
+        { label: tile.kind === "link" ? "주소 복사" : "폴더 경로 복사", onSelect: () => copyPath(tile) },
         { label: "편집…", onSelect: () => setDialog({ type: "tile", tile, categoryId }) },
         {
           label: "삭제",
@@ -549,6 +556,7 @@ export default function App() {
           fileDropCategoryId={fileDropCategoryId}
           query={query}
           onLaunch={launch}
+          onCopyPath={copyPath}
           onTileMenu={tileMenu}
           onCategoryMenu={categoryMenu}
           onAddTile={openTileDialog}

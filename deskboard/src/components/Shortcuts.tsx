@@ -16,6 +16,8 @@ interface Props {
   /** 찾는 말. 비어 있지 않으면 맞는 타일만 보인다. */
   query: string;
   onLaunch: (tile: Tile) => void;
+  /** Ctrl 을 누른 채 클릭했을 때: 열지 않고 폴더 경로를 복사한다 */
+  onCopyPath: (tile: Tile) => void;
   onTileMenu: (at: { x: number; y: number }, tile: Tile, categoryId: string) => void;
   onCategoryMenu: (at: { x: number; y: number }, category: Category) => void;
   onAddTile: (categoryId: string) => void;
@@ -68,7 +70,7 @@ export function Shortcuts(props: Props) {
     ? props.categories.map((c) => ({ ...c, tiles: c.tiles.filter((t) => matchesTile(t, query)) })).filter((c) => c.tiles.length > 0)
     : props.categories;
   const firstMatch = searching ? categories[0]?.tiles[0]?.id : undefined;
-  const { onLaunch, onTileMenu, onCategoryMenu, onAddTile, onAddCategory, onMoveTile } = props;
+  const { onLaunch, onCopyPath, onTileMenu, onCategoryMenu, onAddTile, onAddCategory, onMoveTile } = props;
   const [drag, setDrag] = useState<{ id: string; name: string; x: number; y: number } | null>(null);
   const [spot, setSpot] = useState<DropSpot | null>(null);
   /** 끌어 놓은 직후에 따라오는 클릭으로 타일이 열리지 않게 한다. */
@@ -104,8 +106,10 @@ export function Shortcuts(props: Props) {
     window.addEventListener("pointercancel", end);
   };
 
-  const launch = (tile: Tile) => {
-    if (!justDragged.current) onLaunch(tile);
+  const launch = (tile: Tile, copyInstead: boolean) => {
+    if (justDragged.current) return;
+    if (copyInstead) onCopyPath(tile);
+    else onLaunch(tile);
   };
 
   const menuAt = (e: MouseEvent) => {
@@ -145,7 +149,7 @@ export function Shortcuts(props: Props) {
                 tabIndex={0}
                 data-tile-id={tile.id}
                 data-color={tile.color || undefined}
-                title={tile.target}
+                title={`${tile.target}\nCtrl + 클릭: ${tile.kind === "link" ? "주소" : "폴더 경로"} 복사`}
                 className={[
                   "tile",
                   drag?.id === tile.id ? "dragging" : "",
@@ -153,7 +157,7 @@ export function Shortcuts(props: Props) {
                   tile.id === firstMatch ? "first-match" : "",
                 ].join(" ")}
                 onPointerDown={beginDrag(tile)}
-                onClick={() => launch(tile)}
+                onClick={(e) => launch(tile, e.ctrlKey)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();

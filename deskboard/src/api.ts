@@ -43,6 +43,8 @@ export interface Api {
   loadBoard(): Promise<Board>;
   saveBoard(board: Board): Promise<void>;
   launch(target: string, elevated: boolean): Promise<void>;
+  /** 대상의 폴더 경로(파일·프로그램이면 그것이 들어 있는 폴더)를 클립보드에 넣고, 넣은 글을 돌려준다. */
+  copyFolderPath(target: string): Promise<string>;
   classify(target: string): Promise<TargetInfo>;
   /** 타일에 그릴 아이콘 (PNG data URL). 구할 수 없으면 null */
   tileIcon(path: string, thumbnail: boolean): Promise<string | null>;
@@ -85,6 +87,7 @@ const tauriApi: Api = {
   loadBoard: () => invoke<Board>("load_board"),
   saveBoard: (board) => invoke("save_board", { board }),
   launch: (target, elevated) => invoke("launch_target", { target, elevated }),
+  copyFolderPath: (target) => invoke("copy_folder_path", { target }),
   classify: (target) => invoke<TargetInfo>("classify_target", { target }),
   tileIcon: (path, thumbnail) => invoke<string | null>("tile_icon", { path, thumbnail }),
   listFonts: () => invoke<string[]>("list_fonts"),
@@ -247,6 +250,8 @@ interface PreviewHooks {
   summon?: () => void;
   requestUpdate?: () => void;
   update?: string | null;
+  /** 마지막으로 클립보드에 넣은 글 */
+  copied?: string;
 }
 const hooks: PreviewHooks = ((window as unknown as { __deskboardPreview?: PreviewHooks }).__deskboardPreview ??= {});
 let previewAutostart = false;
@@ -262,6 +267,13 @@ const previewApi: Api = {
   async launch(target, elevated) {
     if (target.includes("없는")) throw `대상을 찾을 수 없습니다: ${target}`;
     console.info("[preview] launch", target, elevated ? "(elevated)" : "");
+  },
+  async copyFolderPath(target) {
+    const { kind } = await previewApi.classify(target);
+    const folder = kind === "link" || kind === "folder" ? target : target.replace(/[\\/][^\\/]*$/, "");
+    hooks.copied = folder;
+    console.info("[preview] copy", folder);
+    return folder;
   },
   async classify(target) {
     if (/^[a-z][a-z0-9+.-]+:./i.test(target)) return { kind: "link", exists: true };

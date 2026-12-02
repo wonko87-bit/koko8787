@@ -1,4 +1,6 @@
 #[cfg(windows)]
+mod clipboard;
+#[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
 mod dropzone;
@@ -31,6 +33,34 @@ fn save_board(store: State<'_, Store>, board: Board) -> Result<(), String> {
 #[tauri::command(async)]
 fn launch_target(target: String, elevated: bool) -> Result<(), String> {
     launch::open(&target, elevated)
+}
+
+/// 타일의 폴더 경로(파일·프로그램이면 그것이 들어 있는 폴더)를 클립보드에 넣고, 넣은 글을 돌려준다.
+#[tauri::command(async)]
+fn copy_folder_path(window: WebviewWindow, target: String) -> Result<String, String> {
+    let folder = launch::folder_of(&target);
+    if folder.is_empty() {
+        return Err("복사할 경로가 없습니다.".into());
+    }
+    #[cfg(windows)]
+    {
+        // 클립보드는 창의 이름으로 열기 때문에, 창을 만든 메인 스레드에서 넣고 결과를 기다린다.
+        let owner = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+        let text = folder.clone();
+        let (done, result) = std::sync::mpsc::channel();
+        window
+            .run_on_main_thread(move || {
+                let _ = done.send(clipboard::set_text(owner, &text));
+            })
+            .map_err(|e| e.to_string())?;
+        result.recv().map_err(|e| e.to_string())??;
+        Ok(folder)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        Err("Windows 에서만 됩니다.".into())
+    }
 }
 
 #[tauri::command(async)]
@@ -304,6 +334,7 @@ pub fn run() {
             load_board,
             save_board,
             launch_target,
+            copy_folder_path,
             classify_target,
             tile_icon,
             list_fonts,
