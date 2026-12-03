@@ -42,12 +42,43 @@ pub fn default_rect(primary: Rect, scale: f64) -> Rect {
     }
 }
 
+/// 사용자가 "기본 위치"로 지정해 둔 자리. 지정할 때의 화면 구성을 함께 적어 둔다.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Home {
+    pub rect: Rect,
+    /// 지정할 때 연결되어 있던 모니터들의 자리와 크기
+    pub monitors: Vec<Rect>,
+}
+
+impl Home {
+    /// 지금 화면 구성이 지정할 때와 같은가 (모니터의 수·자리·해상도가 모두 같아야 한다).
+    pub fn applies_to(&self, monitors: &[Rect]) -> bool {
+        let sorted = |list: &[Rect]| {
+            let mut list = list.to_vec();
+            list.sort_by_key(|m| (m.x, m.y, m.width, m.height));
+            list
+        };
+        !monitors.is_empty()
+            && sorted(&self.monitors) == sorted(monitors)
+            && monitors.iter().any(|m| visible_enough(self.rect, *m))
+    }
+}
+
+/// 초기화했을 때 갈 자리. 기본 위치를 지정해 두었고 화면 구성이 그때와 같으면 그 자리,
+/// 아니면 주 모니터 오른쪽 위다.
+pub fn reset_rect(home: Option<&Home>, monitors: &[Rect], primary: Rect, scale: f64) -> Rect {
+    match home {
+        Some(home) if home.applies_to(monitors) => home.rect,
+        _ => default_rect(primary, scale),
+    }
+}
+
 /// 저장된 위치가 지금 연결된 모니터 어딘가에 충분히 보이면 그대로 쓰고,
-/// 아니면(모니터를 뗐거나 해상도가 바뀐 경우) 기본 위치를 쓴다.
-pub fn resolve(saved: Option<Rect>, monitors: &[Rect], primary: Rect, scale: f64) -> Rect {
+/// 아니면(모니터를 뗐거나 해상도가 바뀐 경우) 초기화했을 때의 자리를 쓴다.
+pub fn resolve(saved: Option<Rect>, home: Option<&Home>, monitors: &[Rect], primary: Rect, scale: f64) -> Rect {
     match saved {
         Some(rect) if monitors.iter().any(|m| visible_enough(rect, *m)) => rect,
-        _ => default_rect(primary, scale),
+        _ => reset_rect(home, monitors, primary, scale),
     }
 }
 
@@ -101,6 +132,42 @@ impl GeometryStore {
     }
 }
 
+/// 지정해 둔 기본 위치를 파일(home.json)에 보관한다. 자주 바뀌지 않으므로 바뀔 때 바로 쓴다.
+pub struct HomeStore {
+    path: PathBuf,
+    current: Mutex<Option<Home>>,
+}
+
+impl HomeStore {
+    pub fn load(path: PathBuf) -> Self {
+        let current = fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str::<Home>(&text).ok());
+        HomeStore { path, current: Mutex::new(current) }
+    }
+
+    pub fn get(&self) -> Option<Home> {
+        self.current.lock().unwrap().clone()
+    }
+
+    /// 기본 위치를 지정하거나(Some) 지정을 푼다(None).
+    pub fn set(&self, home: Option<Home>) -> Result<(), String> {
+        let mut current = self.current.lock().unwrap();
+        match &home {
+            Some(home) => {
+                let json = serde_json::to_string(home).map_err(|e| e.to_string())?;
+                write_atomic(&self.path, json.as_bytes()).map_err(|e| format!("기본 위치를 저장하지 못했습니다. ({e})"))?;
+            }
+            None => match fs::remove_file(&self.path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!("기본 위치 지정을 풀지 못했습니다. ({e})"));
+                }
+                _ => {}
+            },
+        }
+        *current = home;
+        Ok(())
+    }
+}
+
 pub fn spawn_flusher(store: Arc<GeometryStore>) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(1));
@@ -140,24 +207,88 @@ mod tests {
     fn saved_position_on_a_connected_monitor_is_kept() {
         let second = Rect { x: -1920, y: 0, width: 1920, height: 1080 };
         let saved = Rect { x: -1500, y: 200, width: 600, height: 400 };
-        assert_eq!(resolve(Some(saved), &[FHD, second], FHD, 1.0), saved);
+        assert_eq!(resolve(Some(saved), None, &[FHD, second], FHD, 1.0), saved);
     }
 
     #[test]
     fn saved_position_on_a_removed_monitor_falls_back_to_default() {
         let saved = Rect { x: -1500, y: 200, width: 600, height: 400 };
-        assert_eq!(resolve(Some(saved), &[FHD], FHD, 1.0), default_rect(FHD, 1.0));
+        assert_eq!(resolve(Some(saved), None, &[FHD], FHD, 1.0), default_rect(FHD, 1.0));
     }
 
     #[test]
     fn barely_visible_sliver_counts_as_lost() {
         let saved = Rect { x: 1900, y: 100, width: 600, height: 400 };
-        assert_eq!(resolve(Some(saved), &[FHD], FHD, 1.0), default_rect(FHD, 1.0));
+        assert_eq!(resolve(Some(saved), None, &[FHD], FHD, 1.0), default_rect(FHD, 1.0));
     }
 
     #[test]
     fn nothing_saved_uses_default() {
-        assert_eq!(resolve(None, &[FHD], FHD, 1.0), default_rect(FHD, 1.0));
+        assert_eq!(resolve(None, None, &[FHD], FHD, 1.0), default_rect(FHD, 1.0));
+    }
+
+    const LAPTOP: Rect = Rect { x: 1920, y: 200, width: 1536, height: 864 };
+
+    fn home_on_the_laptop() -> Home {
+        Home { rect: Rect { x: 2000, y: 260, width: 700, height: 420 }, monitors: vec![FHD, LAPTOP] }
+    }
+
+    #[test]
+    fn reset_goes_home_when_the_same_monitors_are_connected() {
+        let home = home_on_the_laptop();
+        assert_eq!(reset_rect(Some(&home), &[FHD, LAPTOP], FHD, 1.0), home.rect);
+        // 모니터를 알려 오는 순서는 상관없다
+        assert_eq!(reset_rect(Some(&home), &[LAPTOP, FHD], FHD, 1.0), home.rect);
+    }
+
+    #[test]
+    fn reset_falls_back_to_the_primary_monitor_when_the_layout_differs() {
+        let home = home_on_the_laptop();
+        let alone = Rect { x: 0, y: 0, ..LAPTOP };
+        let moved = Rect { x: -1536, ..LAPTOP };
+        let other_size = Rect { width: 2560, height: 1440, ..FHD };
+        let third = Rect { x: -1920, y: 0, width: 1920, height: 1080 };
+        // 랩탑만 쓸 때, 모니터 배치를 바꿨을 때, 다른 해상도의 모니터를 꽂았을 때, 모니터가 하나 더 붙었을 때
+        for monitors in [vec![alone], vec![FHD, moved], vec![other_size, LAPTOP], vec![FHD, LAPTOP, third], vec![]] {
+            let primary = monitors.first().copied().unwrap_or(FHD);
+            assert_eq!(reset_rect(Some(&home), &monitors, primary, 1.0), default_rect(primary, 1.0), "{monitors:?}");
+        }
+        assert_eq!(reset_rect(None, &[FHD, LAPTOP], FHD, 1.0), default_rect(FHD, 1.0));
+    }
+
+    #[test]
+    fn a_home_that_is_not_on_any_screen_is_ignored() {
+        let lost = Home { rect: Rect { x: 9000, y: 9000, width: 700, height: 420 }, monitors: vec![FHD] };
+        assert_eq!(reset_rect(Some(&lost), &[FHD], FHD, 1.0), default_rect(FHD, 1.0));
+    }
+
+    #[test]
+    fn a_lost_saved_position_falls_back_to_home_before_the_plain_default() {
+        let home = home_on_the_laptop();
+        let lost = Rect { x: -5000, y: 0, width: 600, height: 400 };
+        assert_eq!(resolve(Some(lost), Some(&home), &[FHD, LAPTOP], FHD, 1.0), home.rect);
+        assert_eq!(resolve(None, Some(&home), &[FHD, LAPTOP], FHD, 1.0), home.rect);
+        // 보이는 자리에 두었던 창은 기본 위치가 있어도 그대로 둔다
+        let kept = Rect { x: 100, y: 100, width: 600, height: 400 };
+        assert_eq!(resolve(Some(kept), Some(&home), &[FHD, LAPTOP], FHD, 1.0), kept);
+    }
+
+    #[test]
+    fn home_is_kept_in_its_file_until_it_is_cleared() {
+        let dir = std::env::temp_dir().join(format!("deskboard-home-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("home.json");
+        let store = HomeStore::load(path.clone());
+        assert_eq!(store.get(), None);
+        store.set(None).unwrap();
+
+        let home = home_on_the_laptop();
+        store.set(Some(home.clone())).unwrap();
+        assert_eq!(HomeStore::load(path.clone()).get(), Some(home));
+        store.set(None).unwrap();
+        assert_eq!(store.get(), None);
+        assert_eq!(HomeStore::load(path).get(), None);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

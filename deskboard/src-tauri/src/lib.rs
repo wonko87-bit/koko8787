@@ -10,7 +10,7 @@ mod launch;
 mod model;
 mod store;
 
-use geometry::{GeometryStore, Rect};
+use geometry::{GeometryStore, Home, HomeStore, Rect};
 use model::Board;
 use std::sync::Arc;
 use store::Store;
@@ -169,11 +169,20 @@ fn tray_action(app: &AppHandle, id: &str) {
         // 화면 구성이 바뀌어 위젯이 화면 밖에 걸쳤을 때, 주 모니터의 기본 자리로 데려온다.
         "reset" => {
             if let Some(window) = app.get_webview_window("main") {
-                if let Err(e) = place(&window, None) {
+                if let Err(e) = reset_placement(&window) {
                     eprintln!("[deskboard] could not reset the window: {e}");
                 }
             }
             summon(app);
+        }
+        // 아래 둘은 메뉴에는 없고(설정 화면에 있다) 자동 점검에서만 쓴다.
+        "set-home" | "clear-home" => {
+            if let Some(window) = app.get_webview_window("main") {
+                let result = if id == "set-home" { set_home(window) } else { clear_home(window) };
+                if let Err(e) = result {
+                    eprintln!("[deskboard] {e}");
+                }
+            }
         }
         // 확인과 설치는 화면 쪽이 맡는다. 결과가 보이도록 위젯을 불러 놓고 알린다.
         "update" => {
@@ -219,10 +228,50 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-/// 위젯을 주 모니터의 기본 위치·크기로 되돌린다.
+/// 위젯을 기본 위치·크기로 되돌린다.
+/// 기본 위치를 지정해 두었고 화면 구성이 그때와 같으면 그 자리, 아니면 주 모니터 오른쪽 위다.
 #[tauri::command]
 fn reset_window(window: WebviewWindow) -> Result<(), String> {
-    place(&window, None).map_err(|e| e.to_string())
+    reset_placement(&window).map_err(|e| e.to_string())
+}
+
+fn reset_placement(window: &WebviewWindow) -> tauri::Result<()> {
+    let home = window.state::<HomeStore>().get();
+    place(window, None, home.as_ref())
+}
+
+/// 기본 위치가 지정되어 있는지, 그리고 지금 화면 구성에서 쓰이는지
+#[derive(serde::Serialize)]
+struct HomeStatus {
+    set: bool,
+    applies: bool,
+}
+
+#[tauri::command]
+fn home_status(window: WebviewWindow) -> Result<HomeStatus, String> {
+    let home = window.state::<HomeStore>().get();
+    let monitors = monitor_rects(&window).map_err(|e| e.to_string())?;
+    Ok(HomeStatus { set: home.is_some(), applies: home.is_some_and(|home| home.applies_to(&monitors)) })
+}
+
+/// 위젯이 지금 있는 자리와 크기를, 지금의 화면 구성과 함께 기본 위치로 지정한다.
+#[tauri::command]
+fn set_home(window: WebviewWindow) -> Result<HomeStatus, String> {
+    let position = window.outer_position().map_err(|e| e.to_string())?;
+    let size = window.inner_size().map_err(|e| e.to_string())?;
+    let monitors = monitor_rects(&window).map_err(|e| e.to_string())?;
+    let home = Home { rect: Rect { x: position.x, y: position.y, width: size.width, height: size.height }, monitors };
+    if !home.applies_to(&home.monitors) {
+        return Err("위젯이 화면 밖에 있어 기본 위치로 지정할 수 없습니다.".into());
+    }
+    window.state::<HomeStore>().set(Some(home))?;
+    home_status(window)
+}
+
+#[tauri::command]
+fn clear_home(window: WebviewWindow) -> Result<HomeStatus, String> {
+    window.state::<HomeStore>().set(None)?;
+    home_status(window)
 }
 
 #[tauri::command]
@@ -239,16 +288,32 @@ fn monitor_rect(monitor: &tauri::Monitor) -> Rect {
     }
 }
 
-/// 저장된 자리가 아직 화면에 있으면 거기에, 아니면 기본 자리에 창을 놓는다.
-fn place(window: &WebviewWindow, saved: Option<Rect>) -> tauri::Result<()> {
+/// 지금 연결되어 있는 모니터들의 자리와 크기
+fn monitor_rects(window: &WebviewWindow) -> tauri::Result<Vec<Rect>> {
+    Ok(window.available_monitors()?.iter().map(monitor_rect).collect())
+}
+
+/// 저장된 자리가 아직 화면에 있으면 거기에, 아니면 기본 자리(지정해 둔 기본 위치, 없으면 주 모니터 오른쪽 위)에 창을 놓는다.
+fn place(window: &WebviewWindow, saved: Option<Rect>, home: Option<&Home>) -> tauri::Result<()> {
     let monitors = window.available_monitors()?;
     let Some(primary) = window.primary_monitor()?.or_else(|| monitors.first().cloned()) else {
         return Ok(());
     };
     let rects: Vec<Rect> = monitors.iter().map(monitor_rect).collect();
-    let rect = geometry::resolve(saved, &rects, monitor_rect(&primary), primary.scale_factor());
-    window.set_position(PhysicalPosition::new(rect.x, rect.y))?;
-    window.set_size(PhysicalSize::new(rect.width, rect.height))?;
+    let rect = geometry::resolve(saved, home, &rects, monitor_rect(&primary), primary.scale_factor());
+    // 배율이 다른 모니터로 넘어가면 Windows 가 도중에 창 크기를 그 배율에 맞춰 고친다.
+    // 그래서 자리를 잡은 뒤에도 어긋나 있으면 한 번 더 맞춘다.
+    for _ in 0..2 {
+        window.set_position(PhysicalPosition::new(rect.x, rect.y))?;
+        window.set_size(PhysicalSize::new(rect.width, rect.height))?;
+        let settled = matches!(
+            (window.outer_position(), window.inner_size()),
+            (Ok(at), Ok(size)) if (at.x, at.y, size.width, size.height) == (rect.x, rect.y, rect.width, rect.height)
+        );
+        if settled {
+            break;
+        }
+    }
     Ok(())
 }
 
@@ -295,10 +360,12 @@ pub fn run() {
             let geometry = Arc::new(GeometryStore::load(data_dir.join("window.json")));
             app.manage(geometry.clone());
 
+            let home = HomeStore::load(data_dir.join("home.json"));
             let window = app.get_webview_window("main").ok_or("main window is missing")?;
-            if let Err(e) = place(&window, geometry.get()) {
+            if let Err(e) = place(&window, geometry.get(), home.get().as_ref()) {
                 eprintln!("[deskboard] could not place the window: {e}");
             }
+            app.manage(home);
             remember_geometry(&window, geometry.clone());
             geometry::spawn_flusher(geometry);
 
@@ -343,6 +410,9 @@ pub fn run() {
             backup_dir,
             set_hotkey,
             reset_window,
+            home_status,
+            set_home,
+            clear_home,
             quit_app,
         ])
         .build(tauri::generate_context!())

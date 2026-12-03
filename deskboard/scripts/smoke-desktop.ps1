@@ -10,6 +10,7 @@
 #  11) 불러온 뒤 바로 타자를 치면 바로가기를 찾고, Enter 로 연다
 #  12) 그날 처음 바꿀 때 보드의 백업이 남는다
 #  10) 불러온 위젯은 겹쳐 있는 탐색기 창에서 파일을 집어 오는 동안 위에 남아 있고, 놓으면 바로가기가 된다
+#  15) 기본 위치를 지정해 두면, 초기화가 그 자리와 크기로 돌려놓는다
 #  14) 타일을 Ctrl+클릭하면 열지 않고, 그것이 들어 있는 폴더 경로를 클립보드에 넣는다
 #  13) 화면 밖으로 밀려난 위젯을 트레이 메뉴의 "위치·크기 초기화"로 화면 안에 되찾는다
 #   6) 바탕화면 보기 중에 탐색기가 죽었다 살아나도 위젯은 남아 있고, 새 바탕화면에서도 똑같이 동작한다
@@ -629,6 +630,22 @@ try {
         Check "after the reset the widget can be sent back again" (WaitFor { -not [Win]::TopMost($again) } 5)
         [Win]::MoveWindow($again, $locked.L, $locked.T, $width, $height, $true) | Out-Null
         WaitFor { SameRect (RectOf $again) $locked } 5 | Out-Null
+        Start-Sleep -Seconds 2
+
+        # 15) 기본 위치를 지정해 두면, 같은 화면 구성에서는 초기화가 주 모니터 오른쪽 위가 아니라 그 자리와 크기로 돌려놓는다.
+        #     (지정과 해제는 설정 화면의 단추가 하는 일이고, 여기서는 같은 일을 실행 인자로 시킨다.)
+        $homeFile = Join-Path $dataDir "home.json"
+        Start-Process -FilePath $Exe -ArgumentList "--tray-action", "set-home" -Wait
+        Check "the current place can be set as the home position" (WaitFor { Test-Path $homeFile } 5) "$(if (Test-Path $homeFile) { Get-Content $homeFile -Raw })"
+        [Win]::MoveWindow($again, $screenW - 150, $locked.T, $width, $height, $true) | Out-Null
+        WaitFor { (RectOf $again).L -eq $screenW - 150 } 5 | Out-Null
+        Start-Sleep -Milliseconds 500
+        Start-Process -FilePath $Exe -ArgumentList "--tray-action", "reset" -Wait
+        Check "with a home position, reset returns the widget to that place and size" (WaitFor { SameRect (RectOf $again) $locked } 10) "$(RectText (RectOf $again)), home is $(RectText $locked)"
+        if (WaitFor { [Win]::TopMost($again) } 3) { [Win]::SummonHotkey() }
+        WaitFor { -not [Win]::TopMost($again) } 5 | Out-Null
+        Start-Process -FilePath $Exe -ArgumentList "--tray-action", "clear-home" -Wait
+        Check "the home position can be cleared" (WaitFor { -not (Test-Path $homeFile) } 5)
         Start-Sleep -Seconds 2
     }
 

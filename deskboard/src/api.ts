@@ -33,6 +33,14 @@ export type FileDrop =
   | { type: "drop"; x: number; y: number; paths: string[] }
   | { type: "leave" };
 
+/** "위치·크기 초기화" 때 돌아갈 기본 위치 */
+export interface HomeStatus {
+  /** 기본 위치를 지정해 두었는지 */
+  set: boolean;
+  /** 지금 화면 구성이 지정할 때와 같아서, 초기화하면 그 자리로 가는지 */
+  applies: boolean;
+}
+
 export interface AvailableUpdate {
   version: string;
   /** 내려받아 설치하고 앱을 다시 시작한다. */
@@ -71,6 +79,10 @@ export interface Api {
   startResize(edge: ResizeEdge): Promise<void>;
   setResizable(resizable: boolean): Promise<void>;
   resetWindow(): Promise<void>;
+  homeStatus(): Promise<HomeStatus>;
+  /** 위젯이 지금 있는 자리와 크기를 기본 위치로 지정한다. */
+  setHome(): Promise<HomeStatus>;
+  clearHome(): Promise<HomeStatus>;
   quit(): Promise<void>;
   version(): Promise<string>;
 }
@@ -140,6 +152,9 @@ const tauriApi: Api = {
   startResize: (edge) => getCurrentWindow().startResizeDragging(edge),
   setResizable: (resizable) => getCurrentWindow().setResizable(resizable),
   resetWindow: () => invoke("reset_window"),
+  homeStatus: () => invoke("home_status"),
+  setHome: () => invoke("set_home"),
+  clearHome: () => invoke("clear_home"),
   quit: () => invoke("quit_app"),
   version: () => getVersion(),
 };
@@ -252,9 +267,13 @@ interface PreviewHooks {
   update?: string | null;
   /** 마지막으로 클립보드에 넣은 글 */
   copied?: string;
+  /** 기본 위치를 지정했을 때와 화면 구성이 다른 척한다 */
+  otherDisplays?: boolean;
 }
 const hooks: PreviewHooks = ((window as unknown as { __deskboardPreview?: PreviewHooks }).__deskboardPreview ??= {});
 let previewAutostart = false;
+let previewHome = false;
+const previewHomeStatus = (): HomeStatus => ({ set: previewHome, applies: previewHome && !hooks.otherDisplays });
 
 const previewApi: Api = {
   async loadBoard() {
@@ -337,7 +356,16 @@ const previewApi: Api = {
   startMove: async () => console.info("[preview] start move"),
   startResize: async (edge) => console.info("[preview] start resize", edge),
   setResizable: async () => {},
-  resetWindow: async () => console.info("[preview] reset window"),
+  resetWindow: async () => console.info("[preview] reset window", previewHomeStatus().applies ? "(home)" : "(default)"),
+  homeStatus: async () => previewHomeStatus(),
+  async setHome() {
+    previewHome = true;
+    return previewHomeStatus();
+  },
+  async clearHome() {
+    previewHome = false;
+    return previewHomeStatus();
+  },
   quit: async () => console.info("[preview] quit"),
   version: async () => "preview",
 };

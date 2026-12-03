@@ -1271,6 +1271,15 @@ button {
   flex: 1;
 }
 
+/* 글이 긴 단추는 한 줄에 하나씩 놓는다 */
+.settings-actions.stacked {
+  flex-direction: column;
+}
+
+.settings-actions.stacked button {
+  flex: none;
+}
+
 .settings-actions button:hover,
 .dialog button:hover:not(:disabled) {
   background: var(--surface-hover);

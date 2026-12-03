@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { api } from "../api";
+import type { HomeStatus } from "../api";
 import { THEMES } from "../types";
 import type { Settings, TileSize } from "../types";
 
@@ -55,12 +56,25 @@ export function SettingsPanel(props: Props) {
   const [capturing, setCapturing] = useState(false);
   const [hotkeyError, setHotkeyError] = useState<string | null>(null);
   const [updateStatus, setUpdateStatus] = useState<string | null>(null);
+  const [home, setHome] = useState<HomeStatus | null>(null);
+  const [homeError, setHomeError] = useState<string | null>(null);
 
   useEffect(() => {
     api.version().then(setVersion, () => {});
     api.listFonts().then(setFonts, () => {});
     api.getAutostart().then(setAutostart, () => {});
+    api.homeStatus().then(setHome, () => {});
   }, []);
+
+  /** 기본 위치를 지정하거나 지정을 푼다. */
+  const changeHome = (action: () => Promise<HomeStatus>) =>
+    action().then(
+      (status) => {
+        setHome(status);
+        setHomeError(null);
+      },
+      (e) => setHomeError(String(e)),
+    );
 
   useEffect(() => {
     const close = (e: Event) => {
@@ -235,8 +249,25 @@ export function SettingsPanel(props: Props) {
           백업 폴더 열기
         </button>
       </p>
-      <div className="settings-actions">
+      <h4>위젯 위치</h4>
+      <div className="settings-actions stacked">
         <button onClick={onResetWindow}>위치·크기 초기화</button>
+        <button onClick={() => changeHome(api.setHome)}>지금 위치를 기본 위치로 지정</button>
+      </div>
+      <p className="settings-note" data-home={home?.set ? (home.applies ? "applies" : "elsewhere") : "none"}>
+        {homeError ??
+          (!home?.set
+            ? "기본 위치를 지정해 두면, 같은 화면 구성에서 초기화할 때 그 자리와 크기로 돌아옵니다."
+            : home.applies
+              ? "기본 위치가 지정되어 있습니다. 초기화하면 그 자리와 크기로 돌아옵니다."
+              : "기본 위치가 지정되어 있지만, 지금은 화면 구성이 그때와 달라 초기화하면 주 모니터 오른쪽 위로 갑니다.")}{" "}
+        {home?.set && (
+          <button className="link-button" onClick={() => changeHome(api.clearHome)}>
+            지정 해제
+          </button>
+        )}
+      </p>
+      <div className="settings-actions">
         <button className="danger" onClick={onQuit}>
           DeskBoard 종료
         </button>
