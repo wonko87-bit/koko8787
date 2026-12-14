@@ -653,6 +653,9 @@ button {
 .notes {
   flex: 1;
   position: relative;
+  /* 메모의 z-index 는 앞으로 가져올 때마다 1씩 커져 끝없이 올라간다. 메모판을 따로 쌓기 맥락으로
+     묶어 두어야 그 값이 메모판 안에서만 비교되고, 설정 · 메뉴 · 대화상자 · 알림을 덮지 않는다. */
+  isolation: isolate;
   min-width: 0;
   min-height: 0;
   overflow: auto;
