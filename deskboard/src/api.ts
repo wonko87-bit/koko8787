@@ -33,6 +33,14 @@ export type FileDrop =
   | { type: "drop"; x: number; y: number; paths: string[] }
   | { type: "leave" };
 
+/** "위치·크기 초기화" 때 돌아갈 기본 위치 */
+export interface HomeStatus {
+  /** 기본 위치를 지정해 두었는지 */
+  set: boolean;
+  /** 지금 화면 구성이 지정할 때와 같아서, 초기화하면 그 자리로 가는지 */
+  applies: boolean;
+}
+
 export interface AvailableUpdate {
   version: string;
   /** 내려받아 설치하고 앱을 다시 시작한다. */
@@ -43,6 +51,8 @@ export interface Api {
   loadBoard(): Promise<Board>;
   saveBoard(board: Board): Promise<void>;
   launch(target: string, elevated: boolean): Promise<void>;
+  /** 대상의 폴더 경로(파일·프로그램이면 그것이 들어 있는 폴더)를 클립보드에 넣고, 넣은 글을 돌려준다. */
+  copyFolderPath(target: string): Promise<string>;
   classify(target: string): Promise<TargetInfo>;
   /** 타일에 그릴 아이콘 (PNG data URL). 구할 수 없으면 null */
   tileIcon(path: string, thumbnail: boolean): Promise<string | null>;
@@ -63,10 +73,16 @@ export interface Api {
   onFileDrop(handler: (drop: FileDrop) => void): Promise<() => void>;
   /** 단축키나 트레이로 위젯을 불러왔을 때 */
   onSummon(handler: () => void): Promise<() => void>;
+  /** 트레이 메뉴에서 "업데이트 확인"을 골랐을 때 */
+  onUpdateRequest(handler: () => void): Promise<() => void>;
   startMove(): Promise<void>;
   startResize(edge: ResizeEdge): Promise<void>;
   setResizable(resizable: boolean): Promise<void>;
   resetWindow(): Promise<void>;
+  homeStatus(): Promise<HomeStatus>;
+  /** 위젯이 지금 있는 자리와 크기를 기본 위치로 지정한다. */
+  setHome(): Promise<HomeStatus>;
+  clearHome(): Promise<HomeStatus>;
   quit(): Promise<void>;
   version(): Promise<string>;
 }
@@ -83,6 +99,7 @@ const tauriApi: Api = {
   loadBoard: () => invoke<Board>("load_board"),
   saveBoard: (board) => invoke("save_board", { board }),
   launch: (target, elevated) => invoke("launch_target", { target, elevated }),
+  copyFolderPath: (target) => invoke("copy_folder_path", { target }),
   classify: (target) => invoke<TargetInfo>("classify_target", { target }),
   tileIcon: (path, thumbnail) => invoke<string | null>("tile_icon", { path, thumbnail }),
   listFonts: () => invoke<string[]>("list_fonts"),
@@ -130,10 +147,14 @@ const tauriApi: Api = {
     });
   },
   onSummon: (handler) => listen("summoned", () => handler()),
+  onUpdateRequest: (handler) => listen("check-update", () => handler()),
   startMove: () => getCurrentWindow().startDragging(),
   startResize: (edge) => getCurrentWindow().startResizeDragging(edge),
   setResizable: (resizable) => getCurrentWindow().setResizable(resizable),
   resetWindow: () => invoke("reset_window"),
+  homeStatus: () => invoke("home_status"),
+  setHome: () => invoke("set_home"),
+  clearHome: () => invoke("clear_home"),
   quit: () => invoke("quit_app"),
   version: () => getVersion(),
 };
@@ -242,10 +263,17 @@ const previewBoard: Board = {
 interface PreviewHooks {
   drop?: (drop: FileDrop) => void;
   summon?: () => void;
+  requestUpdate?: () => void;
   update?: string | null;
+  /** 마지막으로 클립보드에 넣은 글 */
+  copied?: string;
+  /** 기본 위치를 지정했을 때와 화면 구성이 다른 척한다 */
+  otherDisplays?: boolean;
 }
 const hooks: PreviewHooks = ((window as unknown as { __deskboardPreview?: PreviewHooks }).__deskboardPreview ??= {});
 let previewAutostart = false;
+let previewHome = false;
+const previewHomeStatus = (): HomeStatus => ({ set: previewHome, applies: previewHome && !hooks.otherDisplays });
 
 const previewApi: Api = {
   async loadBoard() {
@@ -258,6 +286,13 @@ const previewApi: Api = {
   async launch(target, elevated) {
     if (target.includes("없는")) throw `대상을 찾을 수 없습니다: ${target}`;
     console.info("[preview] launch", target, elevated ? "(elevated)" : "");
+  },
+  async copyFolderPath(target) {
+    const { kind } = await previewApi.classify(target);
+    const folder = kind === "link" || kind === "folder" ? target : target.replace(/[\\/][^\\/]*$/, "");
+    hooks.copied = folder;
+    console.info("[preview] copy", folder);
+    return folder;
   },
   async classify(target) {
     if (/^[a-z][a-z0-9+.-]+:./i.test(target)) return { kind: "link", exists: true };
@@ -312,10 +347,25 @@ const previewApi: Api = {
       hooks.summon = undefined;
     };
   },
+  async onUpdateRequest(handler) {
+    hooks.requestUpdate = handler;
+    return () => {
+      hooks.requestUpdate = undefined;
+    };
+  },
   startMove: async () => console.info("[preview] start move"),
   startResize: async (edge) => console.info("[preview] start resize", edge),
   setResizable: async () => {},
-  resetWindow: async () => console.info("[preview] reset window"),
+  resetWindow: async () => console.info("[preview] reset window", previewHomeStatus().applies ? "(home)" : "(default)"),
+  homeStatus: async () => previewHomeStatus(),
+  async setHome() {
+    previewHome = true;
+    return previewHomeStatus();
+  },
+  async clearHome() {
+    previewHome = false;
+    return previewHomeStatus();
+  },
   quit: async () => console.info("[preview] quit"),
   version: async () => "preview",
 };

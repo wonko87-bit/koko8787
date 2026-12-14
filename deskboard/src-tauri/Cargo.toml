@@ -1,6 +1,6 @@
 [package]
 name = "deskboard"
-version = "0.3.0"
+version = "0.3.4"
 description = "바탕화면에 붙어 있는 바로가기 타일 · 포스트잇 메모 위젯"
 authors = ["koko8787"]
 edition = "2021"
@@ -32,8 +32,11 @@ windows-core = "0.62"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_SystemServices",
     "Win32_UI_Accessibility",
